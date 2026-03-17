@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black"/>
+<meta name="apple-mobile-web-app-title" content="Gold AI"/>
+<meta name="theme-color" content="#0a0a08"/>
+<title>Gold AI Trader</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap"/>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#0a0a08;overscroll-behavior:none}
+body{-webkit-tap-highlight-color:transparent;font-family:'DM Sans',sans-serif;color:#f0ead6}
+input,button,select,textarea{-webkit-appearance:none;font-family:'DM Sans',sans-serif}
+input::placeholder,textarea::placeholder{opacity:.35}
+::-webkit-scrollbar{width:3px}
+::-webkit-scrollbar-thumb{background:#c8a84b;border-radius:2px}
+@keyframes slide-up{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+@keyframes float-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+@keyframes typing{0%,60%,100%{opacity:.15}30%{opacity:1}}
+.anim{animation:slide-up .2s ease both}
+.live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#4caf50;animation:pulse 1.5s ease infinite}
+#root{max-width:620px;margin:0 auto;min-height:100vh}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;margin:0 2px;animation:typing 1.2s ease infinite}
+.dot:nth-child(2){animation-delay:.2s}.dot:nth-child(3){animation-delay:.4s}
+canvas{display:block}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script>
+const {useState,useEffect,useRef,useCallback,useMemo,createElement:h,Fragment}=React;
+
+// ── Theme ─────────────────────────────────────────────────────────────────────
+const C={
+  bg:"#0a0a08",surface:"#121210",card:"#1a1a16",border:"#2a2a22",border2:"#323228",
+  gold:"#c8a84b",goldLight:"#e8c96b",goldDark:"#96782a",
+  text:"#f0ead6",muted:"#5a5a48",muted2:"#8a8a72",
+  green:"#4caf50",red:"#ef5350",blue:"#42a5f5",
+  aiMsg:"#0f130a",userMsg:"#0a0a14"
+};
+
+// ── Storage ───────────────────────────────────────────────────────────────────
+const K={APIKEY:"gold_apikey",JOURNAL:"gold_journal",MESSAGES:"gold_messages"};
+const load=k=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):null}catch{return null}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const loadStr=k=>{try{return localStorage.getItem(k)||""}catch{return""}};
+const saveStr=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
+
+// ── Tabs ──────────────────────────────────────────────────────────────────────
+const TABS=[
+  {id:"dashboard",icon:"📊",label:"DASHBOARD"},
+  {id:"chat",icon:"🤖",label:"AI COACH"},
+  {id:"journal",icon:"📓",label:"DZIENNIK"},
+  {id:"settings",icon:"⚙️",label:"USTAWIENIA"}
+];
+
+// ── Technical indicators ──────────────────────────────────────────────────────
+const calcSMA=(data,period)=>{
+  return data.map((_,i)=>{
+    if(i<period-1)return null;
+    const slice=data.slice(i-period+1,i+1);
+    return slice.reduce((s,v)=>s+v,0)/period;
+  });
+};
+
+const calcEMA=(data,period)=>{
+  const k=2/(period+1);
+  const result=[];
+  let ema=data[0];
+  data.forEach((v,i)=>{
+    if(i===0){result.push(ema);return;}
+    ema=v*k+ema*(1-k);
+    result.push(ema);
+  });
+  return result;
+};
+
+const calcRSI=(data,period=14)=>{
+  const gains=[],losses=[];
+  for(let i=1;i<data.length;i++){
+    const diff=data[i]-data[i-1];
+    gains.push(diff>0?diff:0);
+    losses.push(diff<0?-diff:0);
+  }
+  const result=[...Array(period).fill(null)];
+  let avgGain=gains.slice(0,period).reduce((s,v)=>s+v,0)/period;
+  let avgLoss=losses.slice(0,period).reduce((s,v)=>s+v,0)/period;
+  result.push(avgLoss===0?100:100-(100/(1+avgGain/avgLoss)));
+  for(let i=period;i<gains.length;i++){
+    avgGain=(avgGain*(period-1)+gains[i])/period;
+    avgLoss=(avgLoss*(period-1)+losses[i])/period;
+    result.push(avgLoss===0?100:100-(100/(1+avgGain/avgLoss)));
+  }
+  return result;
+};
+
+const calcMACD=(data)=>{
+  const ema12=calcEMA(data,12);
+  const ema26=calcEMA(data,26);
+  const macdLine=ema12.map((v,i)=>v-ema26[i]);
+  const signal=calcEMA(macdLine.slice(25),9);
+  const fullSignal=[...Array(25).fill(null),...signal];
+  const histogram=macdLine.map((v,i)=>fullSignal[i]!=null?v-fullSignal[i]:null);
+  return{macdLine,signal:fullSignal,histogram};
+};
+
+// ── Fetch gold data via Yahoo Finance proxy ───────────────────────────────────
+async function fetchGoldData(){
+  // Use Yahoo Finance via allorigins proxy - XAU/USD
+  const url="https://query1.finance.yahoo.com/v8/finance/chart/GC%3DF?interval=1d&range=3mo";
+  const proxy="https://api.allorigins.win/get?url="+encodeURIComponent(url);
+  const r=await fetch(proxy);
+  const d=await r.json();
+  const parsed=JSON.parse(d.contents);
+  const chart=parsed.chart.result[0];
+  const timestamps=chart.timestamp;
+  const closes=chart.indicators.quote[0].close;
+  const highs=chart.indicators.quote[0].high;
+  const lows=chart.indicators.quote[0].low;
+  const opens=chart.indicators.quote[0].open;
+  const volumes=chart.indicators.quote[0].volume;
+
+  const candles=timestamps.map((t,i)=>({
+    date:new Date(t*1000).toLocaleDateString("pl-PL",{day:"2-digit",month:"2-digit"}),
+    dateObj:new Date(t*1000),
+    open:opens[i],high:highs[i],low:lows[i],close:closes[i],volume:volumes[i]
+  })).filter(c=>c.close!=null);
+
+  return candles;
+}
+
+// ── AI ────────────────────────────────────────────────────────────────────────
+async function callAI(apiKey,messages,system){
+  const r=await fetch("https://api.anthropic.com/v1/messages",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","x-api-key":apiKey,
+      "anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+    body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:1000,system,messages})
+  });
+  if(!r.ok){const e=await r.json();throw new Error((e.error&&e.error.message)||"Błąd API");}
+  const d=await r.json();
+  return d.content[0].text;
+}
+
+// ── Base UI ───────────────────────────────────────────────────────────────────
+function Btn({children,onClick,variant,small,full,style,disabled}){
+  const v={
+    primary:{background:C.gold,color:"#0a0a08",border:"none"},
+    ghost:{background:"transparent",color:C.text,border:"1px solid "+C.border2},
+    danger:{background:"transparent",color:C.red,border:"1px solid "+C.red},
+    green:{background:C.green+"22",color:C.green,border:"1px solid "+C.green+"55"},
+    red:{background:C.red+"22",color:C.red,border:"1px solid "+C.red+"55"}
+  };
+  return h("button",{onClick:disabled?undefined:onClick,style:Object.assign({
+    fontWeight:600,fontSize:small?12:14,borderRadius:7,cursor:disabled?"not-allowed":"pointer",
+    padding:small?"6px 12px":"10px 20px",transition:"all .15s",opacity:disabled?.4:1,
+    width:full?"100%":"auto"},v[variant||"primary"],style||{})},children);
+}
+
+function Inp({value,onChange,placeholder,type,style,onKeyDown,rows}){
+  const base={fontSize:14,background:C.surface,border:"1px solid "+C.border,borderRadius:7,
+    color:C.text,padding:"8px 12px",outline:"none",width:"100%",resize:"none"};
+  if(rows)return h("textarea",{value,onChange:e=>onChange(e.target.value),placeholder,onKeyDown,rows,style:Object.assign({},base,style||{})});
+  return h("input",{type:type||"text",value,onChange:e=>onChange(e.target.value),placeholder,onKeyDown,style:Object.assign({},base,style||{})});
+}
+
+const Lbl=({children})=>h("div",{style:{fontSize:10,letterSpacing:".12em",color:C.muted,textTransform:"uppercase",marginBottom:5}},children);
+const Hr=({m})=>h("div",{style:{borderTop:"1px solid "+C.border,margin:m||"16px 0"}});
+function Card({children,style,className}){
+  return h("div",{className,style:Object.assign({background:C.card,borderRadius:12,border:"1px solid "+C.border2,padding:16},style||{})},children);
+}
+
+// ── Price Chart (Canvas) ──────────────────────────────────────────────────────
+function PriceChart({candles,ma20,ma50}){
+  const canvasRef=useRef(null);
+  useEffect(()=>{
+    if(!candles||!candles.length||!canvasRef.current)return;
+    const canvas=canvasRef.current;
+    const ctx=canvas.getContext("2d");
+    const W=canvas.width,H=canvas.height;
+    const pad={top:20,right:60,bottom:30,left:10};
+    const chartW=W-pad.left-pad.right,chartH=H-pad.top-pad.bottom;
+    ctx.clearRect(0,0,W,H);
+    ctx.fillStyle=C.card;ctx.fillRect(0,0,W,H);
+
+    const prices=candles.map(c=>c.close);
+    const minP=Math.min(...prices)*0.998,maxP=Math.max(...prices)*1.002;
+    const xScale=chartW/(candles.length-1);
+    const yScale=chartH/(maxP-minP);
+    const toX=i=>pad.left+i*xScale;
+    const toY=p=>pad.top+chartH-(p-minP)*yScale;
+
+    // Grid lines
+    ctx.strokeStyle=C.border;ctx.lineWidth=0.5;
+    for(let i=0;i<=4;i++){
+      const y=pad.top+i*(chartH/4);
+      ctx.beginPath();ctx.moveTo(pad.left,y);ctx.lineTo(W-pad.right,y);ctx.stroke();
+      const price=maxP-(i*(maxP-minP)/4);
+      ctx.fillStyle=C.muted2;ctx.font="10px DM Sans";ctx.textAlign="left";
+      ctx.fillText(price.toFixed(0),W-pad.right+4,y+4);
+    }
+
+    // MA50
+    if(ma50){
+      ctx.strokeStyle=C.blue+"99";ctx.lineWidth=1.5;ctx.setLineDash([4,4]);ctx.beginPath();
+      let started=false;
+      ma50.forEach((v,i)=>{if(v==null)return;if(!started){ctx.moveTo(toX(i),toY(v));started=true;}else ctx.lineTo(toX(i),toY(v));});
+      ctx.stroke();ctx.setLineDash([]);
+    }
+
+    // MA20
+    if(ma20){
+      ctx.strokeStyle=C.goldLight+"cc";ctx.lineWidth=1.5;ctx.setLineDash([2,2]);ctx.beginPath();
+      let started=false;
+      ma20.forEach((v,i)=>{if(v==null)return;if(!started){ctx.moveTo(toX(i),toY(v));started=true;}else ctx.lineTo(toX(i),toY(v));});
+      ctx.stroke();ctx.setLineDash([]);
+    }
+
+    // Price area fill
+    const grad=ctx.createLinearGradient(0,pad.top,0,pad.top+chartH);
+    grad.addColorStop(0,C.gold+"44");grad.addColorStop(1,C.gold+"00");
+    ctx.fillStyle=grad;ctx.beginPath();
+    ctx.moveTo(toX(0),toY(prices[0]));
+    prices.forEach((p,i)=>ctx.lineTo(toX(i),toY(p)));
+    ctx.lineTo(toX(prices.length-1),pad.top+chartH);ctx.lineTo(toX(0),pad.top+chartH);ctx.closePath();ctx.fill();
+
+    // Price line
+    ctx.strokeStyle=C.gold;ctx.lineWidth=2;ctx.beginPath();
+    prices.forEach((p,i)=>{if(i===0)ctx.moveTo(toX(i),toY(p));else ctx.lineTo(toX(i),toY(p));});
+    ctx.stroke();
+
+    // X labels (every ~15 candles)
+    ctx.fillStyle=C.muted;ctx.font="9px DM Sans";ctx.textAlign="center";
+    const step=Math.floor(candles.length/5);
+    for(let i=0;i<candles.length;i+=step){
+      ctx.fillText(candles[i].date,toX(i),H-8);
+    }
+  },[candles,ma20,ma50]);
+
+  return h("canvas",{ref:canvasRef,width:560,height:180,style:{width:"100%",height:"180px",borderRadius:8}});
+}
+
+// ── RSI Chart ─────────────────────────────────────────────────────────────────
+function RSIChart({rsi}){
+  const ref=useRef(null);
+  useEffect(()=>{
+    if(!rsi||!ref.current)return;
+    const canvas=ref.current,ctx=canvas.getContext("2d");
+    const W=canvas.width,H=canvas.height;
+    const pad={top:10,right:60,bottom:20,left:10};
+    const cW=W-pad.left-pad.right,cH=H-pad.top-pad.bottom;
+    ctx.clearRect(0,0,W,H);ctx.fillStyle=C.card;ctx.fillRect(0,0,W,H);
+    const valid=rsi.filter(v=>v!=null);
+    if(!valid.length)return;
+    const xScale=cW/(rsi.length-1);
+    const toX=i=>pad.left+i*xScale;
+    const toY=v=>pad.top+cH-(v/100)*cH;
+
+    // zones
+    ctx.fillStyle=C.green+"11";ctx.fillRect(pad.left,toY(70),cW,toY(30)-toY(70));
+    [30,50,70].forEach(v=>{
+      ctx.strokeStyle=v===50?C.border2:v===70?C.green+"55":C.red+"55";
+      ctx.lineWidth=v===50?1:0.8;ctx.setLineDash(v===50?[]:[ 3,3]);
+      ctx.beginPath();ctx.moveTo(pad.left,toY(v));ctx.lineTo(W-pad.right,toY(v));ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle=C.muted2;ctx.font="9px DM Sans";ctx.textAlign="left";
+      ctx.fillText(v,W-pad.right+4,toY(v)+4);
+    });
+
+    ctx.strokeStyle=C.blue;ctx.lineWidth=1.5;ctx.beginPath();
+    let s=false;
+    rsi.forEach((v,i)=>{if(v==null)return;if(!s){ctx.moveTo(toX(i),toY(v));s=true;}else ctx.lineTo(toX(i),toY(v));});
+    ctx.stroke();
+  },[rsi]);
+  return h("canvas",{ref,width:560,height:80,style:{width:"100%",height:"80px",borderRadius:8}});
+}
+
+// ── MACD Chart ────────────────────────────────────────────────────────────────
+function MACDChart({macd}){
+  const ref=useRef(null);
+  useEffect(()=>{
+    if(!macd||!ref.current)return;
+    const canvas=ref.current,ctx=canvas.getContext("2d");
+    const W=canvas.width,H=canvas.height;
+    const pad={top:10,right:60,bottom:20,left:10};
+    const cW=W-pad.left-pad.right,cH=H-pad.top-pad.bottom;
+    ctx.clearRect(0,0,W,H);ctx.fillStyle=C.card;ctx.fillRect(0,0,W,H);
+    const {macdLine,signal,histogram}=macd;
+    const valid=[...macdLine,...signal].filter(v=>v!=null);
+    if(!valid.length)return;
+    const minV=Math.min(...valid),maxV=Math.max(...valid);
+    const range=Math.max(Math.abs(minV),Math.abs(maxV))*1.2||1;
+    const xScale=cW/(macdLine.length-1);
+    const toX=i=>pad.left+i*xScale;
+    const toY=v=>pad.top+cH/2-(v/range)*(cH/2);
+
+    // Zero line
+    ctx.strokeStyle=C.border2;ctx.lineWidth=0.8;
+    ctx.beginPath();ctx.moveTo(pad.left,toY(0));ctx.lineTo(W-pad.right,toY(0));ctx.stroke();
+
+    // Histogram
+    const barW=Math.max(1,xScale-1);
+    histogram.forEach((v,i)=>{
+      if(v==null)return;
+      ctx.fillStyle=v>=0?C.green+"88":C.red+"88";
+      const y=toY(Math.max(0,v)),h2=Math.abs(toY(0)-toY(v));
+      ctx.fillRect(toX(i)-barW/2,Math.min(y,toY(0)),barW,Math.max(1,h2));
+    });
+
+    // MACD line
+    ctx.strokeStyle=C.gold;ctx.lineWidth=1.5;ctx.beginPath();
+    let s=false;
+    macdLine.forEach((v,i)=>{if(v==null)return;if(!s){ctx.moveTo(toX(i),toY(v));s=true;}else ctx.lineTo(toX(i),toY(v));});
+    ctx.stroke();
+
+    // Signal line
+    ctx.strokeStyle=C.red;ctx.lineWidth=1;ctx.beginPath();
+    s=false;
+    signal.forEach((v,i)=>{if(v==null)return;if(!s){ctx.moveTo(toX(i),toY(v));s=true;}else ctx.lineTo(toX(i),toY(v));});
+    ctx.stroke();
+
+    ctx.fillStyle=C.muted2;ctx.font="9px DM Sans";ctx.textAlign="left";
+    ctx.fillText("MACD",W-pad.right+4,pad.top+10);
+    ctx.fillText("Sig",W-pad.right+4,pad.top+22);
+  },[macd]);
+  return h("canvas",{ref,width:560,height:90,style:{width:"100%",height:"90px",borderRadius:8}});
+}
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+function Dashboard({candles,loading,onRefresh,lastUpdate}){
+  const indicators=useMemo(()=>{
+    if(!candles||candles.length<30)return null;
+    const closes=candles.map(c=>c.close);
+    const ma20=calcSMA(closes,20);
+    const ma50=calcSMA(closes,50);
+    const rsi=calcRSI(closes,14);
+    const macd=calcMACD(closes);
+    const last=closes[closes.length-1];
+    const prev=closes[closes.length-2];
+    const change=last-prev;
+    const changePct=(change/prev)*100;
+    const lastRSI=rsi.filter(v=>v!=null).pop();
+    const lastMACD=macd.macdLine[macd.macdLine.length-1];
+    const lastSignal=macd.signal.filter(v=>v!=null).pop();
+    const lastMA20=ma20.filter(v=>v!=null).pop();
+    const lastMA50=ma50.filter(v=>v!=null).pop();
+    return{closes,ma20,ma50,rsi,macd,last,change,changePct,lastRSI,lastMACD,lastSignal,lastMA20,lastMA50};
+  },[candles]);
+
+  if(loading)return h("div",{style:{textAlign:"center",paddingTop:60,color:C.muted}},
+    h("div",{style:{fontSize:36,marginBottom:12}},"⏳"),
+    h("div",{style:{fontSize:14}},"Pobieranie danych rynkowych…")
+  );
+
+  if(!indicators)return h("div",{style:{textAlign:"center",paddingTop:60,color:C.muted}},
+    h("div",{style:{fontSize:36,marginBottom:12}},"📡"),
+    h("div",{style:{fontSize:14,marginBottom:16}},"Brak danych"),
+    h(Btn,{onClick:onRefresh},"Odśwież")
+  );
+
+  const {ma20,ma50,rsi,macd,last,change,changePct,lastRSI,lastMACD,lastSignal,lastMA20,lastMA50}=indicators;
+  const isUp=change>=0;
+
+  // Signal logic
+  const rsiSignal=lastRSI>70?"Wyprzedany 🔴":lastRSI<30?"Wyprzedany 🟢":lastRSI>60?"Neutralny/Wysoki":"Neutralny";
+  const macdSignal=lastMACD>lastSignal?"Bycze 🟢":"Niedźwiedzie 🔴";
+  const trendSignal=last>lastMA50?"Powyżej MA50 🟢":"Poniżej MA50 🔴";
+  const overallBull=[lastRSI<60,lastMACD>lastSignal,last>lastMA50].filter(Boolean).length;
+  const overallSignal=overallBull>=2?"LONG 🟢":overallBull<=1?"SHORT 🔴":"NEUTRALNY ⚪";
+
+  return h("div",{style:{display:"flex",flexDirection:"column",gap:14}},
+
+    // Price header
+    h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}},
+      h("div",null,
+        h("div",{style:{display:"flex",alignItems:"center",gap:8}},
+          h("span",{className:"live-dot"}),
+          h("span",{style:{fontSize:11,color:C.muted,letterSpacing:".08em"}},"XAU/USD LIVE")
+        ),
+        h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:44,color:C.gold,letterSpacing:".02em",lineHeight:1}},last.toFixed(2)),
+        h("div",{style:{fontSize:14,color:isUp?C.green:C.red,fontWeight:600}},
+          (isUp?"+":"")+change.toFixed(2)+" ("+(isUp?"+":"")+changePct.toFixed(2)+"%)")
+      ),
+      h("div",{style:{textAlign:"right"}},
+        h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:20,color:overallBull>=2?C.green:overallBull<=1?C.red:C.muted,letterSpacing:".04em",marginBottom:4}},overallSignal),
+        h("button",{onClick:onRefresh,style:{fontSize:11,background:"transparent",border:"1px solid "+C.border,color:C.muted,borderRadius:6,padding:"4px 10px",cursor:"pointer"}},"↻ Odśwież"),
+        lastUpdate&&h("div",{style:{fontSize:10,color:C.muted,marginTop:4}},lastUpdate)
+      )
+    ),
+
+    // Chart
+    h(Card,{style:{padding:12}},
+      h("div",{style:{display:"flex",gap:12,marginBottom:8,fontSize:11,alignItems:"center"}},
+        h("span",{style:{color:C.gold,fontWeight:600}},"━ Cena"),
+        h("span",{style:{color:C.goldLight}},"╌ MA20"),
+        h("span",{style:{color:C.blue}},"╌ MA50")
+      ),
+      h(PriceChart,{candles,ma20,ma50})
+    ),
+
+    // Indicators grid
+    h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10}},
+      [
+        ["RSI (14)",lastRSI.toFixed(1),lastRSI>70?C.red:lastRSI<30?C.green:C.gold,rsiSignal],
+        ["MACD",lastMACD.toFixed(2),lastMACD>lastSignal?C.green:C.red,macdSignal],
+        ["vs MA50",((last-lastMA50)/lastMA50*100).toFixed(2)+"%",last>lastMA50?C.green:C.red,trendSignal]
+      ].map(([label,val,color,sig])=>h(Card,{key:label,style:{padding:"12px 14px"}},
+        h(Lbl,null,label),
+        h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:22,color,marginBottom:4}},val),
+        h("div",{style:{fontSize:10,color:C.muted}},sig)
+      ))
+    ),
+
+    // MA values
+    h(Card,{style:{padding:12}},
+      h("div",{style:{display:"flex",gap:16,flexWrap:"wrap"}},
+        [["MA20",lastMA20],["MA50",lastMA50],["Dystans MA20",((last-lastMA20)/lastMA20*100).toFixed(2)+"%"]].map(([l,v])=>
+          h("div",{key:l},h(Lbl,null,l),h("div",{style:{fontSize:14,fontWeight:600,color:C.text}},typeof v==="number"?v.toFixed(2):v))
+        )
+      )
+    ),
+
+    // RSI chart
+    h(Card,{style:{padding:12}},
+      h("div",{style:{fontSize:11,color:C.muted,marginBottom:6,letterSpacing:".08em",textTransform:"uppercase"}},"RSI (14)"),
+      h(RSIChart,{rsi})
+    ),
+
+    // MACD chart
+    h(Card,{style:{padding:12}},
+      h("div",{style:{display:"flex",gap:12,fontSize:11,marginBottom:6}},
+        h("span",{style:{color:C.gold,fontWeight:600}},"━ MACD"),
+        h("span",{style:{color:C.red}},"━ Signal"),
+        h("span",{style:{color:C.green}},"▌ Histogram")
+      ),
+      h(MACDChart,{macd})
+    )
+  );
+}
+
+// ── AI Chat ───────────────────────────────────────────────────────────────────
+function AIChat({candles,apiKey}){
+  const [messages,setMessages]=useState(()=>load(K.MESSAGES)||[]);
+  const [input,setInput]=useState("");
+  const [loading,setLoading]=useState(false);
+  const bottomRef=useRef(null);
+
+  useEffect(()=>{save(K.MESSAGES,messages.slice(-50));},[messages]);
+  useEffect(()=>{bottomRef.current&&bottomRef.current.scrollIntoView({behavior:"smooth"});},[messages]);
+
+  const buildCtx=()=>{
+    if(!candles||!candles.length)return "Brak danych rynkowych.";
+    const closes=candles.map(c=>c.close);
+    const last=closes[closes.length-1];
+    const prev=closes[closes.length-2];
+    const change=((last-prev)/prev*100).toFixed(2);
+    const rsi=calcRSI(closes,14);
+    const lastRSI=rsi.filter(v=>v!=null).pop();
+    const macd=calcMACD(closes);
+    const lastMACD=macd.macdLine[macd.macdLine.length-1];
+    const lastSignal=macd.signal.filter(v=>v!=null).pop();
+    const ma20=calcSMA(closes,20).filter(v=>v!=null).pop();
+    const ma50=calcSMA(closes,50).filter(v=>v!=null).pop();
+    const recent=closes.slice(-10).map(v=>v.toFixed(2)).join(", ");
+
+    return `Jestes ekspertem od analizy technicznej zlota (XAU/USD). Odpowiadaj po polsku. Badz konkretny i zwiezly.
+
+AKTUALNE DANE RYNKOWE (XAU/USD):
+Cena: ${last.toFixed(2)} USD (${change}% dzisiaj)
+RSI(14): ${lastRSI.toFixed(1)} ${lastRSI>70?"[OVERBOUGHT]":lastRSI<30?"[OVERSOLD]":"[NEUTRAL]"}
+MACD: ${lastMACD.toFixed(3)} | Signal: ${lastSignal.toFixed(3)} | ${lastMACD>lastSignal?"BULLISH CROSSOVER":"BEARISH"}
+MA20: ${ma20.toFixed(2)} | MA50: ${ma50.toFixed(2)}
+Cena vs MA20: ${((last-ma20)/ma20*100).toFixed(2)}% | vs MA50: ${((last-ma50)/ma50*100).toFixed(2)}%
+Ostatnie 10 sesji: ${recent}
+
+WAZNE: Zawsze zaznaczaj ze to analiza techniczna, nie porada inwestycyjna. Ryzyko jest zawsze po stronie tradera.`;
+  };
+
+  const send=async(txt)=>{
+    if(!txt.trim()||!apiKey)return;
+    const newMsgs=[...messages,{role:"user",content:txt}];
+    setMessages(newMsgs);setInput("");setLoading(true);
+    try{
+      const reply=await callAI(apiKey,newMsgs.map(m=>({role:m.role,content:m.content})),buildCtx());
+      setMessages(m=>[...m,{role:"assistant",content:reply}]);
+    }catch(e){setMessages(m=>[...m,{role:"assistant",content:"❌ "+e.message}]);}
+    setLoading(false);
+  };
+
+  const QUICK=[
+    "Jaki jest obecny trend na złocie?",
+    "Czy RSI sugeruje long czy short?",
+    "Przeanalizuj MACD i powiedz co widać",
+    "Jaki poziom stop-loss byś ustawił?"
+  ];
+
+  if(!apiKey)return h("div",{style:{textAlign:"center",paddingTop:60,color:C.muted}},
+    h("div",{style:{fontSize:36,marginBottom:12}},"🔑"),
+    h("div",{style:{fontSize:14,marginBottom:8}},"Dodaj klucz API w zakładce ⚙️ Ustawienia")
+  );
+
+  return h("div",{style:{display:"flex",flexDirection:"column",height:"calc(100vh - 185px)"}},
+    // Quick questions
+    messages.length===0&&h("div",{style:{flexShrink:0,marginBottom:12}},
+      h(Lbl,null,"Szybkie pytania"),
+      h("div",{style:{display:"flex",flexDirection:"column",gap:6}},
+        QUICK.map(q=>h("button",{key:q,onClick:()=>send(q),style:{textAlign:"left",fontSize:12,background:C.surface,color:C.muted2,border:"1px solid "+C.border,borderRadius:8,padding:"8px 12px",cursor:"pointer",lineHeight:1.4}},q))
+      )
+    ),
+    // Messages
+    h("div",{style:{flex:1,overflowY:"auto",display:"flex",flexDirection:"column",gap:10,paddingBottom:8}},
+      messages.map((m,i)=>h("div",{key:i,style:{display:"flex",justifyContent:m.role==="user"?"flex-end":"flex-start",animation:"float-in .25s ease"}},
+        h("div",{style:{maxWidth:"88%",background:m.role==="user"?C.userMsg:C.aiMsg,borderRadius:m.role==="user"?"14px 14px 4px 14px":"14px 14px 14px 4px",padding:"10px 14px",border:"1px solid "+C.border2}},
+          m.role==="assistant"&&h("div",{style:{fontSize:11,color:C.gold,fontWeight:700,marginBottom:4,letterSpacing:".05em"}},"🤖 AI ANALYST"),
+          h("div",{style:{fontSize:13,color:C.text,lineHeight:1.6,whiteSpace:"pre-wrap"}},m.content)
+        )
+      )),
+      loading&&h("div",{style:{display:"flex"}},
+        h("div",{style:{background:C.aiMsg,borderRadius:"14px 14px 14px 4px",padding:"12px 16px",border:"1px solid "+C.border2}},
+          h("span",{className:"dot",style:{background:C.muted2}}),h("span",{className:"dot",style:{background:C.muted2}}),h("span",{className:"dot",style:{background:C.muted2}})
+        )
+      ),
+      h("div",{ref:bottomRef})
+    ),
+    h("div",{style:{display:"flex",gap:8,paddingTop:8,borderTop:"1px solid "+C.border,flexShrink:0}},
+      h(Inp,{value:input,onChange:setInput,placeholder:"Zapytaj o analizę, trend, poziomy…",
+        onKeyDown:e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send(input);}},style:{flex:1}}),
+      h("button",{onClick:()=>send(input),disabled:!input.trim()||loading,style:{background:C.gold,color:"#0a0a08",border:"none",borderRadius:7,padding:"0 16px",cursor:(!input.trim()||loading)?"not-allowed":"pointer",fontSize:18,opacity:(!input.trim()||loading)?.4:1,flexShrink:0}},"↑")
+    )
+  );
+}
+
+// ── Journal ───────────────────────────────────────────────────────────────────
+function Journal({candles}){
+  const [entries,setEntries]=useState(()=>load(K.JOURNAL)||[]);
+  const [form,setForm]=useState({direction:"long",entry:"",size:"",sl:"",tp:"",note:"",result:""});
+  const [showForm,setShowForm]=useState(false);
+
+  const persist=e=>{setEntries(e);save(K.JOURNAL,e);};
+  const currentPrice=candles&&candles.length?candles[candles.length-1].close.toFixed(2):"—";
+
+  const addEntry=()=>{
+    if(!form.entry)return;
+    const e={id:Date.now(),date:new Date().toLocaleDateString("pl-PL"),time:new Date().toLocaleTimeString("pl-PL",{hour:"2-digit",minute:"2-digit"}),price:currentPrice,...form};
+    persist([e,...entries]);
+    setForm({direction:"long",entry:"",size:"",sl:"",tp:"",note:"",result:""});
+    setShowForm(false);
+  };
+
+  const stats=useMemo(()=>{
+    const closed=entries.filter(e=>e.result);
+    const wins=closed.filter(e=>e.result==="win").length;
+    return{total:entries.length,closed:closed.length,winRate:closed.length?Math.round(wins/closed.length*100):0};
+  },[entries]);
+
+  return h("div",{style:{display:"flex",flexDirection:"column",gap:14}},
+    // Stats
+    h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:10}},
+      [["📝","Wpisów",stats.total],["✅","Zamkniętych",stats.closed],["🎯","Win Rate",stats.winRate+"%"]].map(([icon,l,v])=>
+        h(Card,{key:l,style:{padding:"12px 14px",textAlign:"center"}},h("div",{style:{fontSize:20,marginBottom:4}},icon),h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:22,color:C.gold}},v),h("div",{style:{fontSize:10,color:C.muted,letterSpacing:".08em",textTransform:"uppercase"}},l))
+      )
+    ),
+
+    // Add button
+    h(Btn,{onClick:()=>setShowForm(s=>!s),full:true,variant:showForm?"ghost":"primary"},showForm?"Anuluj":"+ Nowy wpis"),
+
+    // Form
+    showForm&&h(Card,{className:"anim"},
+      h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:18,color:C.gold,marginBottom:12,letterSpacing:".05em"}},"NOWY TRADE"),
+      h("div",{style:{display:"flex",gap:8,marginBottom:12}},
+        ["long","short"].map(d=>h("button",{key:d,onClick:()=>setForm(f=>({...f,direction:d})),style:{flex:1,fontWeight:700,fontSize:13,borderRadius:7,padding:"8px",cursor:"pointer",border:"none",background:form.direction===d?(d==="long"?C.green:C.red)+"33":C.surface,color:form.direction===d?(d==="long"?C.green:C.red):C.muted,borderColor:form.direction===d?(d==="long"?C.green:C.red):C.border}},d==="long"?"📈 LONG":"📉 SHORT"))
+      ),
+      h("div",{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}},
+        [["entry","Entry price","number"],["size","Rozmiar (lots)","number"],["sl","Stop Loss","number"],["tp","Take Profit","number"]].map(([f,l,t])=>
+          h("div",{key:f},h(Lbl,null,l),h(Inp,{type:t,value:form[f],onChange:v=>setForm(p=>({...p,[f]:v})),placeholder:f==="entry"?currentPrice:""}))
+        )
+      ),
+      h("div",{style:{marginBottom:8}},h(Lbl,null,"Notatka / uzasadnienie"),h(Inp,{value:form.note,onChange:v=>setForm(p=>({...p,note:v})),placeholder:"Dlaczego wchodzisz? Co mówią wskaźniki?",rows:2})),
+      h(Btn,{onClick:addEntry,full:true,disabled:!form.entry},"Zapisz wpis")
+    ),
+
+    // Entries
+    entries.length===0&&!showForm&&h("div",{style:{textAlign:"center",color:C.muted,paddingTop:30}},h("div",{style:{fontSize:36,marginBottom:8}},"📓"),"Brak wpisów"),
+    entries.map(e=>h(Card,{key:e.id,style:{padding:"12px 14px"}},
+      h("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}},
+        h("div",{style:{display:"flex",gap:8,alignItems:"center"}},
+          h("span",{style:{fontWeight:700,fontSize:13,color:e.direction==="long"?C.green:C.red}},(e.direction==="long"?"📈":"📉")+" "+e.direction.toUpperCase()),
+          h("span",{style:{fontSize:12,color:C.muted}}),e.date+" "+e.time
+        ),
+        h("div",{style:{display:"flex",gap:6}},
+          ["win","loss",""].map(r=>h("button",{key:r||"open",onClick:()=>persist(entries.map(x=>x.id===e.id?{...x,result:r}:x)),style:{fontSize:10,fontWeight:600,borderRadius:4,padding:"2px 7px",cursor:"pointer",border:"none",background:e.result===r||(r===""&&!e.result)?(r==="win"?C.green:r==="loss"?C.red:C.surface):C.surface+"80",color:e.result===r||(r===""&&!e.result)?(r==="win"?C.green:r==="loss"?C.red:C.muted2):C.muted}},r==="win"?"Win":r==="loss"?"Loss":"Open"))
+        )
+      ),
+      h("div",{style:{display:"flex",gap:12,flexWrap:"wrap",marginBottom:e.note?6:0}},
+        [["Entry",e.entry],["SL",e.sl||"—"],["TP",e.tp||"—"],["Size",e.size||"—"]].map(([l,v])=>h("div",{key:l},h(Lbl,null,l),h("div",{style:{fontSize:13,fontWeight:600,color:C.text}},v)))
+      ),
+      e.note&&h("div",{style:{fontSize:12,color:C.muted2,fontStyle:"italic",borderTop:"1px solid "+C.border,paddingTop:6}},e.note),
+      h("button",{onClick:()=>persist(entries.filter(x=>x.id!==e.id)),style:{marginTop:8,fontSize:10,background:"transparent",border:"none",color:C.muted,cursor:"pointer"}},"Usuń")
+    ))
+  );
+}
+
+// ── Settings ──────────────────────────────────────────────────────────────────
+function Settings({apiKey,setApiKey}){
+  const [keyInput,setKeyInput]=useState(apiKey||"");
+  const [showKey,setShowKey]=useState(false);
+  const [saved,setSaved]=useState(false);
+  const saveKey=()=>{setApiKey(keyInput);saveStr(K.APIKEY,keyInput);setSaved(true);setTimeout(()=>setSaved(false),2000);};
+  const exportData=()=>{
+    const data={journal:load(K.JOURNAL)||[],messages:load(K.MESSAGES)||[],exportedAt:new Date().toISOString()};
+    const blob=new Blob([JSON.stringify(data,null,2)],{type:"application/json"});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement("a");a.href=url;a.download="gold-ai-backup-"+new Date().toISOString().slice(0,10)+".json";document.body.appendChild(a);a.click();document.body.removeChild(a);URL.revokeObjectURL(url);
+  };
+  return h("div",{style:{display:"flex",flexDirection:"column",gap:16}},
+    h(Card,null,
+      h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:16,color:C.gold,marginBottom:12,letterSpacing:".06em"}},"API KEY — ANTHROPIC"),
+      h("div",{style:{fontSize:13,color:C.muted2,lineHeight:1.6,marginBottom:14}},"Wymagany do AI Analista. Pobierz na console.anthropic.com"),
+      h("div",{style:{display:"flex",gap:8,marginBottom:8}},
+        h(Inp,{type:showKey?"text":"password",value:keyInput,onChange:setKeyInput,placeholder:"sk-ant-api03-…"}),
+        h("button",{onClick:()=>setShowKey(s=>!s),style:{background:C.surface,border:"1px solid "+C.border,borderRadius:7,padding:"0 12px",cursor:"pointer",color:C.muted2,fontSize:14}},showKey?"🙈":"👁")
+      ),
+      h(Btn,{onClick:saveKey,disabled:!keyInput.startsWith("sk-ant"),style:{background:saved?C.green:C.gold,color:"#0a0a08"}},saved?"✓ Zapisano!":"Zapisz klucz"),
+      h("div",{style:{fontSize:11,color:C.muted,marginTop:10}},"🔒 Klucz zapisany tylko lokalnie.")
+    ),
+    h(Card,null,
+      h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:16,color:C.gold,marginBottom:12,letterSpacing:".06em"}},"DANE"),
+      h(Btn,{onClick:exportData,variant:"ghost",full:true},"💾 Eksportuj dziennik i historię czatu"),
+      h("div",{style:{fontSize:11,color:C.muted,marginTop:10}},"⚠️ Nie przechowuj klucza API w eksportowanym pliku.")
+    ),
+    h(Card,null,
+      h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:16,color:C.gold,marginBottom:8,letterSpacing:".06em"}},"O APLIKACJI"),
+      h("div",{style:{fontSize:13,color:C.muted2,lineHeight:1.7}},"Gold AI Trader — narzędzie do analizy technicznej XAU/USD.\n\n⚠️ Aplikacja służy wyłącznie jako pomoc w analizie. Nie stanowi porady inwestycyjnej. Handel złotem wiąże się z ryzykiem utraty kapitału.")
+    )
+  );
+}
+
+// ── Root ──────────────────────────────────────────────────────────────────────
+function App(){
+  const [tab,setTab]=useState("dashboard");
+  const [candles,setCandles]=useState(null);
+  const [loading,setLoading]=useState(true);
+  const [lastUpdate,setLastUpdate]=useState("");
+  const [apiKey,setApiKey]=useState(()=>loadStr(K.APIKEY));
+  const [error,setError]=useState(null);
+
+  const fetchData=useCallback(async()=>{
+    setLoading(true);setError(null);
+    try{
+      const data=await fetchGoldData();
+      setCandles(data);
+      setLastUpdate("Aktualizacja: "+new Date().toLocaleTimeString("pl-PL",{hour:"2-digit",minute:"2-digit"}));
+    }catch(e){setError("Błąd pobierania danych: "+e.message);}
+    setLoading(false);
+  },[]);
+
+  useEffect(()=>{fetchData();},[]);
+  // Auto-refresh every 5 minutes
+  useEffect(()=>{const t=setInterval(fetchData,5*60*1000);return()=>clearInterval(t);},[fetchData]);
+
+  return h("div",{style:{background:C.bg,minHeight:"100vh",color:C.text,maxWidth:620,margin:"0 auto"}},
+    // Header
+    h("div",{style:{padding:"calc(env(safe-area-inset-top,0px) + 14px) 18px 0",borderBottom:"1px solid "+C.border,position:"sticky",top:0,background:C.bg,zIndex:50}},
+      h("div",{style:{display:"flex",alignItems:"center",gap:10,marginBottom:14}},
+        h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:28,color:C.gold,letterSpacing:".06em"}},"GOLD"),
+        h("div",{style:{fontFamily:"'Bebas Neue',sans-serif",fontSize:28,color:C.text,letterSpacing:".06em"}},"AI TRADER"),
+        candles&&h("div",{style:{marginLeft:"auto",fontSize:11,color:C.muted}},lastUpdate)
+      ),
+      h("div",{style:{display:"flex",overflowX:"auto"}},
+        TABS.map(t=>h("button",{key:t.id,onClick:()=>setTab(t.id),style:{flexShrink:0,fontWeight:600,fontSize:10,letterSpacing:".07em",background:"none",border:"none",color:tab===t.id?C.gold:C.muted,padding:"8px 10px 10px",cursor:"pointer",borderBottom:"2px solid "+(tab===t.id?C.gold:"transparent"),transition:"all .15s"}},
+          h("div",{style:{fontSize:14,marginBottom:2}},t.icon),t.label
+        ))
+      )
+    ),
+    // Error banner
+    error&&h("div",{style:{background:C.red+"22",border:"1px solid "+C.red+"55",borderRadius:8,padding:"10px 14px",margin:"12px 18px",fontSize:13,color:C.red}},error),
+    // Content
+    h("div",{style:{padding:"16px 18px 80px"}},
+      tab==="dashboard"&&h(Dashboard,{candles,loading,onRefresh:fetchData,lastUpdate}),
+      tab==="chat"&&h(AIChat,{candles,apiKey}),
+      tab==="journal"&&h(Journal,{candles}),
+      tab==="settings"&&h(Settings,{apiKey,setApiKey})
+    )
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(h(App,null));
+</script>
+</body>
+</html>
